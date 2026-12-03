@@ -70,6 +70,24 @@ def test_migrate_config_noop_when_current(monkeypatch):
     assert result == {"ok": True, "skipped": "up-to-date"}
 
 
+def test_migrate_config_retries_on_unreadable_config_without_restoring_backup(tmp_path, monkeypatch):
+    """A transient FailedConfigRead leaves the file untouched and reports failed_step so boot retries."""
+    import hermes_cli.config as cfg
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config_path = tmp_path / "config.yaml"
+    original = "_config_version: 40\ncustom_setting: preserved\n"
+    config_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(cfg, "read_raw_config", lambda: FailedConfigRead(error=OSError("EIO")))
+
+    outcome = step_migrate_config()
+    assert outcome["ok"] is False
+    assert outcome["failed_step"] > 40
+    assert "could not be read" in outcome["failed_warning"]
+    assert config_path.read_text(encoding="utf-8") == original
+
+
 def test_migrate_config_restores_backup_when_version_does_not_advance(
     tmp_path, monkeypatch
 ):
