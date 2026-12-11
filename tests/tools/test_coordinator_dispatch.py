@@ -43,7 +43,9 @@ def _helper(path: Path, delay: str = "0") -> Path:
     return path
 
 
-def _subprocess_dispatch(home: Path, route: str = "bigflow", *, wait: bool = True):
+def _subprocess_dispatch(
+    home: Path, route: str = "bigflow", *, args=None, wait: bool = True
+):
     environment = os.environ.copy()
     environment.pop("PYTHONPATH", None)
     environment.update(
@@ -56,7 +58,7 @@ def _subprocess_dispatch(home: Path, route: str = "bigflow", *, wait: bool = Tru
         "-c",
         (
             "from tools.coordinator_dispatch import coordinator_dispatch; "
-            f"print(coordinator_dispatch({route!r}))"
+            f"print(coordinator_dispatch({route!r}, {args!r}))"
         ),
     ]
     if wait:
@@ -87,7 +89,9 @@ _FACTORY_ROUTES = (
 _FACTORY_HANDSHAKE = "__hermes_factory_handshake_v1__"
 
 
-def _write_factory_config(home: Path, launcher: Path, *, routes=None, digest=None) -> None:
+def _write_factory_config(
+    home: Path, launcher: Path, *, routes=None, digest=None, extra_routes=None
+) -> None:
     selected = _FACTORY_ROUTES if routes is None else routes
     launcher_digest = digest or hashlib.sha256(launcher.read_bytes()).hexdigest()
     route_config = {
@@ -99,6 +103,7 @@ def _write_factory_config(home: Path, launcher: Path, *, routes=None, digest=Non
         }
         for name in selected
     }
+    route_config.update(extra_routes or {})
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text(
         json.dumps(
@@ -280,6 +285,65 @@ def test_live_factory_handshake_fails_closed_and_dispatches_only_after_ready(tmp
     )
     bypass = json.loads(_subprocess_dispatch(home, "unconfigured.factory.v1").stdout)
     assert (bypass["outcome"], bypass["executed"], bypass["success"]) == ("error", False, False)
+
+
+def test_factory_contract_allows_only_hashed_argless_active_claims(tmp_path):
+    home = tmp_path / "hermes" / "profiles" / "orchestrator"
+    launcher = _helper(tmp_path / "synthetic-active-claims-launcher")
+    active_claims = {
+        "argv": [str(launcher)],
+        "allowed_args": [],
+        "timeout_seconds": 10,
+        "sha256": hashlib.sha256(launcher.read_bytes()).hexdigest(),
+    }
+    _write_factory_config(home, launcher, extra_routes={"active_claims": active_claims})
+    _mark_factory_profile(home)
+
+    ready_process = _subprocess_dispatch(home, _FACTORY_HANDSHAKE)
+    assert isinstance(ready_process.stdout, str)
+    ready = json.loads(ready_process.stdout)
+    assert ready["routes"] == list(_FACTORY_ROUTES)
+
+    executed_process = _subprocess_dispatch(home, "active_claims")
+    assert isinstance(executed_process.stdout, str)
+    executed = json.loads(executed_process.stdout)
+    assert executed_process.returncode == 0, executed_process.stderr
+    assert (executed["outcome"], executed["executed"], executed["success"]) == (
+        "executed", True, True,
+    )
+
+    rejected_process = _subprocess_dispatch(home, "active_claims", args=["--nope"])
+    assert isinstance(rejected_process.stdout, str)
+    rejected = json.loads(rejected_process.stdout)
+    assert rejected_process.returncode == 0, rejected_process.stderr
+    assert (rejected["outcome"], rejected["executed"], rejected["success"]) == (
+        "error", False, False,
+    )
+
+    _write_factory_config(
+        home,
+        launcher,
+        extra_routes={
+            "unapproved": {
+                "argv": [str(launcher)],
+                "allowed_args": [],
+                "timeout_seconds": 10,
+                "sha256": hashlib.sha256(launcher.read_bytes()).hexdigest(),
+            }
+        },
+    )
+    invalid_process = _subprocess_dispatch(home, _FACTORY_HANDSHAKE)
+    assert isinstance(invalid_process.stdout, str)
+    invalid = json.loads(invalid_process.stdout)
+    assert (invalid["outcome"], invalid["executed"], invalid["success"]) == (
+        "error", False, False,
+    )
+    unknown_process = _subprocess_dispatch(home, "unapproved")
+    assert isinstance(unknown_process.stdout, str)
+    unknown = json.loads(unknown_process.stdout)
+    assert (unknown["outcome"], unknown["executed"], unknown["success"]) == (
+        "error", False, False,
+    )
 
 
 def test_live_factory_dispatch_preserves_busy75_contract(tmp_path):

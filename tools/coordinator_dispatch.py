@@ -44,6 +44,8 @@ _FACTORY_ROUTES = (
     "bigflow.factory.p1.v1",
     "bigflow.factory.p2.v1",
 )
+_FACTORY_EXTRA_ROUTES = ("active_claims",)
+_FACTORY_ALLOWED_ROUTES = frozenset((*_FACTORY_ROUTES, *_FACTORY_EXTRA_ROUTES))
 
 
 class _DispatchConfigError(ValueError):
@@ -262,8 +264,14 @@ def _verify_factory_contract() -> None:
         raise _DispatchConfigError("Factory handshake config could not be read") from exc
     section = config.get("coordinator_dispatch")
     routes = section.get("routes") if isinstance(section, dict) else None
-    if not isinstance(routes, dict) or set(routes) != set(_FACTORY_ROUTES):
-        raise _DispatchConfigError("Factory routes require exactly the configured Factory route set")
+    if (
+        not isinstance(routes, dict)
+        or not set(_FACTORY_ROUTES).issubset(routes)
+        or set(routes) - _FACTORY_ALLOWED_ROUTES
+    ):
+        raise _DispatchConfigError(
+            "Factory routes require all Factory routes and only approved extra routes"
+        )
     for route in _FACTORY_ROUTES:
         argv, _allowed_args, _timeout, expected_sha256 = _route_config(route)
         if expected_sha256 is None:
@@ -272,6 +280,15 @@ def _verify_factory_contract() -> None:
         with _bound_executable(argv[0]) as (_executable, _descriptor, actual_sha256):
             if actual_sha256 != expected_sha256:
                 raise _DispatchConfigError(f"Factory route {route!r} launcher SHA-256 does not match")
+    if "active_claims" in routes:
+        argv, allowed_args, _timeout, expected_sha256 = _route_config("active_claims")
+        if allowed_args:
+            raise _DispatchConfigError("active_claims must not allow args")
+        if expected_sha256 is None:
+            raise _DispatchConfigError("active_claims is missing its launcher SHA-256")
+        with _bound_executable(argv[0]) as (_executable, _descriptor, actual_sha256):
+            if actual_sha256 != expected_sha256:
+                raise _DispatchConfigError("active_claims launcher SHA-256 does not match")
 
 
 def _factory_handshake(args: list[str] | None) -> str:
@@ -296,11 +313,13 @@ def coordinator_dispatch(route: str, args: list[str] | None = None) -> str:
     try:
         if route == _FACTORY_HANDSHAKE_ROUTE:
             return _factory_handshake(args)
-        if route in _FACTORY_ROUTES:
+        if route in _FACTORY_ALLOWED_ROUTES:
             _verify_factory_contract()
         argv, allowed_args, timeout, expected_sha256 = _route_config(route)
-        if is_coordinator_dispatch_profile_home() and route not in _FACTORY_ROUTES:
-            raise _DispatchConfigError("dispatch-only Factory profiles accept only configured Factory routes")
+        if is_coordinator_dispatch_profile_home() and route not in _FACTORY_ALLOWED_ROUTES:
+            raise _DispatchConfigError(
+                "dispatch-only Factory profiles accept only Factory routes and active_claims"
+            )
         supplied = [] if args is None else args
         if not isinstance(supplied, list) or any(
             not isinstance(value, str) for value in supplied
