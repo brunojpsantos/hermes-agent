@@ -22,7 +22,9 @@ def cmd_coordinator_dispatch(args) -> int:
     Exit code contract (mirrors the tool's ``outcome``/``returncode`` fields,
     coherent with the busy-rc75 normalization BigFlow already relies on):
 
-    * ``0`` — the route executed and the launcher exited 0 (``outcome: "executed"``).
+    * ``0`` — the route executed and the launcher exited 0 (``outcome: "executed"``),
+      or a validated coordinator handshake is ready (``outcome: "ready"``,
+      ``success: true``).
     * ``75`` — the launcher's own lock was contended (``outcome: "busy"``).
     * otherwise — the launcher's own nonzero exit code when one is known
       (``outcome: "failed"``), else ``1`` for a dispatch-side failure before
@@ -40,6 +42,8 @@ def cmd_coordinator_dispatch(args) -> int:
 
     outcome = payload.get("outcome")
     if outcome == "executed":
+        return 0
+    if outcome == "ready" and payload.get("success") is True:
         return 0
     if outcome == "busy":
         return _BUSY_RC
