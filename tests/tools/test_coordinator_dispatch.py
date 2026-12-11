@@ -87,6 +87,7 @@ _FACTORY_ROUTES = (
     "bigflow.factory.p2.v1",
 )
 _FACTORY_HANDSHAKE = "__hermes_factory_handshake_v1__"
+_OBSERVABILITY_ROUTE = "bigflow.coordinator.observability.v1"
 
 
 def _write_factory_config(
@@ -287,63 +288,94 @@ def test_live_factory_handshake_fails_closed_and_dispatches_only_after_ready(tmp
     assert (bypass["outcome"], bypass["executed"], bypass["success"]) == ("error", False, False)
 
 
-def test_factory_contract_allows_only_hashed_argless_active_claims(tmp_path):
+def test_factory_contract_allows_only_fixed_hashed_argless_observability(
+    tmp_path, monkeypatch
+):
+    from tools import coordinator_dispatch as dispatch_module
+
     home = tmp_path / "hermes" / "profiles" / "orchestrator"
-    launcher = _helper(tmp_path / "synthetic-active-claims-launcher")
-    active_claims = {
+    launcher = _helper(tmp_path / "synthetic-observability-launcher")
+    monkeypatch.setattr(
+        dispatch_module, "_COORDINATOR_OBSERVABILITY_LAUNCHER", str(launcher)
+    )
+    observability = {
         "argv": [str(launcher)],
         "allowed_args": [],
         "timeout_seconds": 10,
         "sha256": hashlib.sha256(launcher.read_bytes()).hexdigest(),
     }
-    _write_factory_config(home, launcher, extra_routes={"active_claims": active_claims})
+    _write_factory_config(home, launcher, extra_routes={_OBSERVABILITY_ROUTE: observability})
     _mark_factory_profile(home)
 
-    ready_process = _subprocess_dispatch(home, _FACTORY_HANDSHAKE)
-    assert isinstance(ready_process.stdout, str)
-    ready = json.loads(ready_process.stdout)
-    assert ready["routes"] == list(_FACTORY_ROUTES)
+    token = set_hermes_home_override(home)
+    try:
+        ready = json.loads(dispatch_module.coordinator_dispatch(_FACTORY_HANDSHAKE))
+        assert ready["routes"] == list(_FACTORY_ROUTES)
 
-    executed_process = _subprocess_dispatch(home, "active_claims")
-    assert isinstance(executed_process.stdout, str)
-    executed = json.loads(executed_process.stdout)
-    assert executed_process.returncode == 0, executed_process.stderr
-    assert (executed["outcome"], executed["executed"], executed["success"]) == (
-        "executed", True, True,
-    )
+        factory_results = [
+            json.loads(dispatch_module.coordinator_dispatch(route))
+            for route in _FACTORY_ROUTES
+        ]
+        assert all(
+            (result["outcome"], result["executed"], result["success"])
+            == ("executed", True, True)
+            for result in factory_results
+        )
 
-    rejected_process = _subprocess_dispatch(home, "active_claims", args=["--nope"])
-    assert isinstance(rejected_process.stdout, str)
-    rejected = json.loads(rejected_process.stdout)
-    assert rejected_process.returncode == 0, rejected_process.stderr
-    assert (rejected["outcome"], rejected["executed"], rejected["success"]) == (
-        "error", False, False,
-    )
+        executed = json.loads(
+            dispatch_module.coordinator_dispatch(_OBSERVABILITY_ROUTE)
+        )
+        assert (executed["outcome"], executed["executed"], executed["success"]) == (
+            "executed", True, True,
+        )
 
-    _write_factory_config(
-        home,
-        launcher,
-        extra_routes={
-            "unapproved": {
-                "argv": [str(launcher)],
-                "allowed_args": [],
-                "timeout_seconds": 10,
-                "sha256": hashlib.sha256(launcher.read_bytes()).hexdigest(),
-            }
-        },
-    )
-    invalid_process = _subprocess_dispatch(home, _FACTORY_HANDSHAKE)
-    assert isinstance(invalid_process.stdout, str)
-    invalid = json.loads(invalid_process.stdout)
-    assert (invalid["outcome"], invalid["executed"], invalid["success"]) == (
-        "error", False, False,
-    )
-    unknown_process = _subprocess_dispatch(home, "unapproved")
-    assert isinstance(unknown_process.stdout, str)
-    unknown = json.loads(unknown_process.stdout)
-    assert (unknown["outcome"], unknown["executed"], unknown["success"]) == (
-        "error", False, False,
-    )
+        rejected = json.loads(
+            dispatch_module.coordinator_dispatch(_OBSERVABILITY_ROUTE, ["--nope"])
+        )
+        assert (rejected["outcome"], rejected["executed"], rejected["success"]) == (
+            "error", False, False,
+        )
+
+        missing = json.loads(dispatch_module.coordinator_dispatch("unknown.route.v1"))
+        assert (missing["outcome"], missing["executed"], missing["success"]) == (
+            "error", False, False,
+        )
+
+        _write_factory_config(
+            home,
+            launcher,
+            extra_routes={
+                _OBSERVABILITY_ROUTE: {
+                    **observability,
+                    "argv": [str(launcher), "model-controlled-argv"],
+                }
+            },
+        )
+        invalid_launcher = json.loads(
+            dispatch_module.coordinator_dispatch(_OBSERVABILITY_ROUTE)
+        )
+        assert (invalid_launcher["outcome"], invalid_launcher["executed"], invalid_launcher["success"]) == (
+            "error", False, False,
+        )
+
+        _write_factory_config(
+            home,
+            launcher,
+            extra_routes={
+                "unapproved": {
+                    "argv": [str(launcher)],
+                    "allowed_args": [],
+                    "timeout_seconds": 10,
+                    "sha256": hashlib.sha256(launcher.read_bytes()).hexdigest(),
+                }
+            },
+        )
+        unknown = json.loads(dispatch_module.coordinator_dispatch("unapproved"))
+        assert (unknown["outcome"], unknown["executed"], unknown["success"]) == (
+            "error", False, False,
+        )
+    finally:
+        reset_hermes_home_override(token)
 
 
 def test_live_factory_dispatch_preserves_busy75_contract(tmp_path):

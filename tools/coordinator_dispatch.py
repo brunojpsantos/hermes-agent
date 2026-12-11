@@ -44,8 +44,9 @@ _FACTORY_ROUTES = (
     "bigflow.factory.p1.v1",
     "bigflow.factory.p2.v1",
 )
-_FACTORY_EXTRA_ROUTES = ("active_claims",)
-_FACTORY_ALLOWED_ROUTES = frozenset((*_FACTORY_ROUTES, *_FACTORY_EXTRA_ROUTES))
+_COORDINATOR_OBSERVABILITY_ROUTE = "bigflow.coordinator.observability.v1"
+_COORDINATOR_OBSERVABILITY_LAUNCHER = "/home/brunosantos/.hermes/scripts/coordinator-observability-v1.sh"
+_COORDINATOR_ALLOWED_ROUTES = frozenset((*_FACTORY_ROUTES, _COORDINATOR_OBSERVABILITY_ROUTE))
 
 
 class _DispatchConfigError(ValueError):
@@ -250,6 +251,22 @@ def _route_lock(executable: str) -> Iterator[None]:
             unlock()
 
 
+def _verify_observability_contract() -> None:
+    """Verify the one fixed, argument-free observability launcher."""
+    argv, allowed_args, _timeout, expected_sha256 = _route_config(
+        _COORDINATOR_OBSERVABILITY_ROUTE
+    )
+    if argv != [_COORDINATOR_OBSERVABILITY_LAUNCHER]:
+        raise _DispatchConfigError("observability route must use its fixed launcher only")
+    if allowed_args:
+        raise _DispatchConfigError("observability route must not allow args")
+    if expected_sha256 is None:
+        raise _DispatchConfigError("observability route is missing its launcher SHA-256")
+    with _bound_executable(argv[0]) as (_executable, _descriptor, actual_sha256):
+        if actual_sha256 != expected_sha256:
+            raise _DispatchConfigError("observability launcher SHA-256 does not match")
+
+
 def _verify_factory_contract() -> None:
     """Verify Factory's fixed deployment contract without locking or executing it."""
     identity_error = coordinator_dispatch_identity_error()
@@ -267,7 +284,7 @@ def _verify_factory_contract() -> None:
     if (
         not isinstance(routes, dict)
         or not set(_FACTORY_ROUTES).issubset(routes)
-        or set(routes) - _FACTORY_ALLOWED_ROUTES
+        or set(routes) - _COORDINATOR_ALLOWED_ROUTES
     ):
         raise _DispatchConfigError(
             "Factory routes require all Factory routes and only approved extra routes"
@@ -280,15 +297,8 @@ def _verify_factory_contract() -> None:
         with _bound_executable(argv[0]) as (_executable, _descriptor, actual_sha256):
             if actual_sha256 != expected_sha256:
                 raise _DispatchConfigError(f"Factory route {route!r} launcher SHA-256 does not match")
-    if "active_claims" in routes:
-        argv, allowed_args, _timeout, expected_sha256 = _route_config("active_claims")
-        if allowed_args:
-            raise _DispatchConfigError("active_claims must not allow args")
-        if expected_sha256 is None:
-            raise _DispatchConfigError("active_claims is missing its launcher SHA-256")
-        with _bound_executable(argv[0]) as (_executable, _descriptor, actual_sha256):
-            if actual_sha256 != expected_sha256:
-                raise _DispatchConfigError("active_claims launcher SHA-256 does not match")
+    if _COORDINATOR_OBSERVABILITY_ROUTE in routes:
+        _verify_observability_contract()
 
 
 def _factory_handshake(args: list[str] | None) -> str:
@@ -313,12 +323,12 @@ def coordinator_dispatch(route: str, args: list[str] | None = None) -> str:
     try:
         if route == _FACTORY_HANDSHAKE_ROUTE:
             return _factory_handshake(args)
-        if route in _FACTORY_ALLOWED_ROUTES:
+        if route in _COORDINATOR_ALLOWED_ROUTES:
             _verify_factory_contract()
         argv, allowed_args, timeout, expected_sha256 = _route_config(route)
-        if is_coordinator_dispatch_profile_home() and route not in _FACTORY_ALLOWED_ROUTES:
+        if is_coordinator_dispatch_profile_home() and route not in _COORDINATOR_ALLOWED_ROUTES:
             raise _DispatchConfigError(
-                "dispatch-only Factory profiles accept only Factory routes and active_claims"
+                "dispatch-only Factory profiles accept only Factory and observability routes"
             )
         supplied = [] if args is None else args
         if not isinstance(supplied, list) or any(
